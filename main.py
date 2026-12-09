@@ -1,9 +1,10 @@
 from pathlib import Path
+import warnings
 
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from scipy.optimize import curve_fit
+from scipy.optimize import curve_fit, OptimizeWarning
 
 import numpy as np
 
@@ -742,3 +743,185 @@ else:
         plt.tight_layout(rect=[0, 0.06, 1, 1])
         fig.savefig(plot_file, dpi=200)
         plt.show()
+
+# WEEK 10
+
+bootstrap_seed = 10
+rng = np.random.default_rng(bootstrap_seed)
+target_samples = 200
+max_attempts = 1000
+
+strata = []
+for channel in current_map:
+    channel_data = nilotinib[nilotinib["channel"] == channel]
+    for dose in sorted(channel_data["Conc"].unique()):
+        group = channel_data[channel_data["Conc"] == dose]
+        if not np.isfinite(group["block"]).all() or not np.isfinite(dose) or dose <= 0:
+            raise ValueError(f"Invalid bootstrap input for {channel} at {dose} nM")
+        if not (group["Units"] == "nM").all():
+            raise ValueError("Bootstrap concentrations must be in nM")
+        strata.append((channel, dose, group["block"].to_numpy() / 100))
+
+def fit_bootstrap_ic50(c, b, initial_ic50):
+    fitted_um = curve_fit(hill_model, c / 1000, b, p0=[initial_ic50 / 1000],
+                          bounds=(0, float("inf")), maxfev=10000,
+                          gtol=1e-14, ftol=1e-12, xtol=1e-12, x_scale="jac")[0][0]
+    return fitted_um * 1000
+
+bootstrap_reference = {}
+for channel in current_map:
+    channel_data = nilotinib[nilotinib["channel"] == channel]
+    c = channel_data["Conc"].to_numpy()
+    b = channel_data["block"].to_numpy() / 100
+    bootstrap_reference[channel] = fit_bootstrap_ic50(c, b, ic50_results[channel]["IC50"])
+
+sample_rows = []
+attempt_rows = []
+successful_samples = 0
+attempt = 0
+
+while successful_samples < target_samples and attempt < max_attempts:
+    attempt += 1
+    draw_rows = []
+    complete_sample = True
+
+    for channel, current in current_map.items():
+        sampled_concentrations = []
+        sampled_blocks = []
+        for stratum_channel, dose, blocks in strata:
+            if stratum_channel == channel:
+                resampled = rng.choice(blocks, size=len(blocks), replace=True)
+                sampled_concentrations.extend([dose] * len(blocks))
+                sampled_blocks.extend(resampled)
+
+        c = np.array(sampled_concentrations)
+        b = np.array(sampled_blocks)
+        fitted_ic50 = np.nan
+        fit_status = "success"
+        error_message = ""
+
+        if np.all(b == 0):
+            fitted_ic50 = np.inf
+            fit_status = "unbounded_ic50"
+            error_message = "All resampled blocks are zero; no finite IC50 is identified"
+            complete_sample = False
+        else:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", OptimizeWarning)
+                    fitted_ic50 = fit_bootstrap_ic50(c, b, bootstrap_reference[channel])
+                if not np.isfinite(fitted_ic50) or fitted_ic50 <= 0:
+                    raise ValueError("Fitted IC50 is not finite and positive")
+                predicted = hill_model(np.array(doses), fitted_ic50)
+                if not np.isfinite(predicted).all() or not ((predicted >= 0) & (predicted <= 1)).all():
+                    raise ValueError("Invalid bootstrap block predictions")
+                if (np.diff(predicted) < 0).any():
+                    raise ValueError("Bootstrap block predictions are not monotonic")
+            except (RuntimeError, ValueError, FloatingPointError, OptimizeWarning) as error:
+                fitted_ic50 = np.nan
+                fit_status = "fit_failed"
+                error_message = str(error)
+                complete_sample = False
+
+        draw_rows.append({
+            "attempt": attempt,
+            "sample_id": np.nan,
+            "seed": bootstrap_seed,
+            "channel": channel,
+            "current": current,
+            "ic50_nm": fitted_ic50,
+            "h": 1,
+            "fit_flag": ic50_results[channel]["Fit Flag"],
+            "fit_status": fit_status,
+            "error": error_message,
+        })
+
+    if complete_sample:
+        successful_samples += 1
+        for row in draw_rows:
+            row["sample_id"] = successful_samples
+            sample_rows.append(row.copy())
+    attempt_rows.extend(draw_rows)
+
+bootstrap_attempts = pd.DataFrame(attempt_rows)
+bootstrap_samples = pd.DataFrame(sample_rows, columns=bootstrap_attempts.columns)
+bootstrap_attempts.to_csv("data/processed/nilotinib_week10_bootstrap_attempts_v1.csv", index=False)
+bootstrap_samples.to_csv("data/processed/nilotinib_week10_parameter_samples_v1.csv", index=False)
+
+interval_rows = []
+for channel, current in current_map.items():
+    channel_attempts = bootstrap_attempts[bootstrap_attempts["channel"] == channel]
+    usable = channel_attempts[channel_attempts["fit_status"] != "fit_failed"]
+    if len(usable) == 0:
+        raise ValueError(f"No usable bootstrap draws for {channel}; see the attempt log")
+    values = usable["ic50_nm"].to_numpy()
+    lower, median, upper = np.quantile(values, [0.025, 0.5, 0.975], method="inverted_cdf")
+
+    interval_rows.append({
+        "channel": channel,
+        "current": current,
+        "metric": "ic50_nm",
+        "point_estimate": bootstrap_reference[channel],
+        "week4_ic50_nm": ic50_results[channel]["IC50"],
+        "concentration_nm": np.nan,
+        "lower_2_5": lower,
+        "median": median,
+        "upper_97_5": upper,
+        "usable_draws": len(usable),
+        "unbounded_draws": (channel_attempts["fit_status"] == "unbounded_ic50").sum(),
+        "failed_fits": (channel_attempts["fit_status"] == "fit_failed").sum(),
+        "fit_flag": ic50_results[channel]["Fit Flag"],
+    })
+
+    for dose in doses:
+        blocks = hill_model(dose, values)
+        lower, median, upper = np.quantile(blocks, [0.025, 0.5, 0.975], method="inverted_cdf")
+        interval_rows.append({
+            "channel": channel,
+            "current": current,
+            "metric": "block_fraction",
+            "point_estimate": hill_model(dose, bootstrap_reference[channel]),
+            "week4_ic50_nm": ic50_results[channel]["IC50"],
+            "concentration_nm": dose,
+            "lower_2_5": lower,
+            "median": median,
+            "upper_97_5": upper,
+            "usable_draws": len(usable),
+            "unbounded_draws": (channel_attempts["fit_status"] == "unbounded_ic50").sum(),
+            "failed_fits": (channel_attempts["fit_status"] == "fit_failed").sum(),
+            "fit_flag": ic50_results[channel]["Fit Flag"],
+        })
+
+bootstrap_intervals = pd.DataFrame(interval_rows)
+bootstrap_intervals.to_csv("data/processed/nilotinib_week10_intervals_v1.csv", index=False)
+
+bootstrap_prediction_rows = []
+for _, parameter in bootstrap_samples.iterrows():
+    for dose in doses:
+        block = hill_model(dose, parameter["ic50_nm"])
+        bootstrap_prediction_rows.append({
+            "sample_id": parameter["sample_id"],
+            "attempt": parameter["attempt"],
+            "current": parameter["current"],
+            "concentration_nm": dose,
+            "block_fraction": block,
+            "remaining_fraction": 1 - block,
+        })
+
+bootstrap_predictions = pd.DataFrame(bootstrap_prediction_rows,
+                                     columns=["sample_id", "attempt", "current", "concentration_nm",
+                                              "block_fraction", "remaining_fraction"])
+bootstrap_predictions.to_csv("data/processed/nilotinib_week10_block_samples_v1.csv", index=False)
+
+print(f"Week 10: {successful_samples} complete finite parameter sets from {attempt} bootstrap attempts")
+print(bootstrap_attempts.groupby(["channel", "fit_status"]).size().to_string())
+print(bootstrap_intervals[bootstrap_intervals["metric"] == "ic50_nm"].to_string(index=False))
+print("Week 10 fits use micromolar internally and export IC50 in nM for numerical stability")
+print("point_estimate uses the refit; week4_ic50_nm records the earlier estimate for comparison")
+print("intervals use all usable channel draws, including unbounded IC50 draws recorded as inf")
+print("the finite parameter sets exclude incomplete draws; they underrepresent any unbounded uncertainty tail")
+print("bootstrap percentiles describe experimental resampling and fitted-parameter uncertainty, not patient variability")
+print("APD90 uncertainty still requires simulations using the exported parameter sets")
+
+if successful_samples < target_samples:
+    raise ValueError(f"Only {successful_samples} complete samples after {max_attempts} attempts; inspect the bootstrap log")
