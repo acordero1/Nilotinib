@@ -207,3 +207,136 @@ predictions.to_csv("data/processed/nilotinib_predicted_block_v1.csv", index=Fals
 # test your code with known value from the experiment to make sure your code is right
 # compute error function by using local minimum of error function. quantify error!!!!! compare with other functions or something
 # 2-3 slides
+
+
+# WEEK 6
+
+modes = ["herg_only", "multichannel"]
+
+try:
+    results = pd.read_csv("data/processed/week5_6_dose_response.csv")
+except FileNotFoundError:
+    print("waiting for Justin's simulation results")
+    print("file: data/processed/week5_6_dose_response.csv")
+else:
+    required_columns = ["concentration_nM", "potassium_mM", "bcl_ms", "mode", "apd90_ms",
+                        "steady_state_converged", "capture_failure", "repolarization_failure",
+                        "beats_simulated", "apd90_range_last10_ms", "peak_calcium_range_last10_pct",
+                        "capture_failures_last10", "repolarization_failures_last10", "outcome"]
+    for column in required_columns:
+        if column not in results.columns:
+            raise ValueError(f"Missing column: {column}")
+
+    for column in ["concentration_nM", "potassium_mM", "bcl_ms"]:
+        results[column] = pd.to_numeric(results[column], errors="raise")
+        if not np.isfinite(results[column]).all():
+            raise ValueError(f"Missing or non-finite value in {column}")
+
+    normal = results[(results["potassium_mM"] == 5.4) & (results["bcl_ms"] == 1000)].copy()
+    print(f"Week 6 includes {len(normal)} rows at 5.4 mM potassium and BCL 1000 ms.")
+
+    if normal.duplicated(["concentration_nM", "mode"]).any():
+        raise ValueError("Duplicate dose and mode in the normal-potassium results")
+
+    expected_conditions = [(0, "control")]
+    for mode in modes:
+        for dose in doses[1:]:
+            expected_conditions.append((dose, mode))
+
+    actual_conditions = list(zip(normal["concentration_nM"], normal["mode"]))
+    for condition in expected_conditions:
+        if condition not in actual_conditions:
+            raise ValueError(f"Missing condition (dose, mode): {condition}")
+    for condition in actual_conditions:
+        if condition not in expected_conditions:
+            raise ValueError(f"Unexpected condition (dose, mode): {condition}")
+
+    normal["apd90_ms"] = pd.to_numeric(normal["apd90_ms"], errors="raise")
+    for column in ["steady_state_converged", "capture_failure", "repolarization_failure"]:
+        if not normal[column].isin([True, False]).all():
+            raise ValueError(f"Missing or invalid true/false value in {column}")
+
+    for column in ["beats_simulated", "apd90_range_last10_ms", "peak_calcium_range_last10_pct",
+                   "capture_failures_last10", "repolarization_failures_last10"]:
+        normal[column] = pd.to_numeric(normal[column], errors="raise")
+
+    for column in ["beats_simulated", "capture_failures_last10", "repolarization_failures_last10"]:
+        if not np.isfinite(normal[column]).all() or (normal[column] < 0).any():
+            raise ValueError(f"Missing or invalid value in {column}")
+
+    normal["analysis_status"] = ""
+    for row in normal.index:
+        if not normal.loc[row, "steady_state_converged"]:
+            status = "unconverged"
+        elif normal.loc[row, "capture_failure"] or normal.loc[row, "capture_failures_last10"] > 0:
+            status = "capture_failure"
+        elif normal.loc[row, "repolarization_failure"] or normal.loc[row, "repolarization_failures_last10"] > 0:
+            status = "repolarization_failure"
+        else:
+            status = "success"
+        normal.loc[row, "analysis_status"] = status
+
+    successful = normal[normal["analysis_status"] == "success"]
+    for column in ["apd90_ms", "apd90_range_last10_ms", "peak_calcium_range_last10_pct"]:
+        if not np.isfinite(successful[column]).all():
+            raise ValueError(f"Missing or non-finite {column} in a converged run")
+    if (successful["apd90_ms"] <= 0).any():
+        raise ValueError("Converged runs must have a positive APD90")
+    if (successful["beats_simulated"] < 900).any():
+        raise ValueError("Converged runs must have at least 900 pre-pacing beats")
+    if ((successful["apd90_range_last10_ms"] < 0)
+            | (successful["apd90_range_last10_ms"] >= 0.1)).any():
+        raise ValueError("APD90 did not stabilize within 0.1 ms over the last 10 beats")
+    if ((successful["peak_calcium_range_last10_pct"] < 0)
+            | (successful["peak_calcium_range_last10_pct"] >= 0.1)).any():
+        raise ValueError("Peak calcium did not stabilize within 0.1% over the last 10 beats")
+
+    failed = normal[normal["analysis_status"] != "success"]
+    normal["analysis_apd90_ms"] = normal["apd90_ms"]
+    normal.loc[normal["analysis_status"] != "success", "analysis_apd90_ms"] = np.nan
+
+    control = normal[normal["mode"] == "control"]
+    if control.iloc[0]["analysis_status"] != "success":
+        raise ValueError("The drug-free control needs review with Justin")
+    control_apd90 = control.iloc[0]["analysis_apd90_ms"]
+
+    normal["free_cmax_multiple"] = normal["concentration_nM"] / FREE_CMAX
+    normal = normal.sort_values(["mode", "concentration_nM"])
+    normal.to_csv("data/processed/nilotinib_week6_checked_v1.csv", index=False)
+
+    print("All 11 expected conditions are present, with no duplicates.")
+    print(f"Converged runs for plotting: {len(successful)}; runs needing review: {len(failed)}")
+    print(normal[["mode", "concentration_nM", "apd90_ms", "analysis_status", "outcome"]].to_string(index=False))
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True)
+    for i, mode in enumerate(modes):
+        data = normal[normal["mode"] == mode].sort_values("concentration_nM")
+        measured = data[data["concentration_nM"].isin([60, 300, 1800, 6000])]
+        anchor = data[data["concentration_nM"] == 0.5 * FREE_CMAX]
+        failed_mode = data[data["analysis_status"] != "success"]
+
+        axes[i].plot(data["free_cmax_multiple"], data["analysis_apd90_ms"], color="tab:blue")
+        axes[i].scatter(measured["free_cmax_multiple"], measured["analysis_apd90_ms"],
+                        color="tab:blue", label="Measured assay doses")
+        axes[i].scatter(anchor["free_cmax_multiple"], anchor["analysis_apd90_ms"],
+                        color="tab:orange", marker="D", label="0.5 x free Cmax (below assay range)")
+        axes[i].axhline(control_apd90, color="gray", linestyle="--", label="Shared 0 nM control")
+
+        if len(failed_mode) > 0:
+            axes[i].scatter(failed_mode["free_cmax_multiple"], [0.03] * len(failed_mode),
+                            transform=axes[i].get_xaxis_transform(), color="red",
+                            marker="x", label="Needs review (APD90 unavailable)")
+
+        axes[i].set_xscale("log")
+        axes[i].set_xlim(0.4, 120)
+        axes[i].set_title(mode.replace("_", " "))
+        axes[i].set_xlabel("Nilotinib concentration / free Cmax")
+        axes[i].legend(fontsize=8)
+
+    axes[0].set_ylabel("APD90 (ms)")
+    fig.suptitle("Normal potassium (5.4 mM), BCL 1000 ms")
+    if len(failed) > 0:
+        fig.text(0.5, 0.01, "Runs needing review remain in the table and have no plotted APD90.", ha="center", fontsize=9)
+    plt.tight_layout(rect=[0, 0.05, 1, 1])
+    fig.savefig("data/processed/nilotinib_week6_apd90_v1.png", dpi=200)
+    plt.show()
