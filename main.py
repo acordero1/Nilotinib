@@ -1,5 +1,7 @@
 from pathlib import Path
 import warnings
+import hashlib
+import shutil
 
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -925,3 +927,238 @@ print("APD90 uncertainty still requires simulations using the exported parameter
 
 if successful_samples < target_samples:
     raise ValueError(f"Only {successful_samples} complete samples after {max_attempts} attempts; inspect the bootstrap log")
+
+# WEEK 11
+
+primary_file = Path("data/processed/week5_6_dose_response.csv")
+base_file = Path("data/processed/week11_base_ord_results.csv")
+
+if not primary_file.is_file():
+    print("Week 11 needs the primary simulation results before drafting the cellular findings")
+else:
+    primary = pd.read_csv("data/processed/nilotinib_week6_checked_v1.csv")
+    primary["model"] = "CiPAORdv1.0"
+    base = pd.DataFrame(columns=primary.columns)
+
+    if base_file.is_file():
+        base = pd.read_csv(base_file)
+        base_required = ["concentration_nM", "potassium_mM", "bcl_ms", "mode", "cell_type",
+                         "apd90_ms", "steady_state_converged", "capture_failure",
+                         "repolarization_failure", "capture_failures_last10",
+                         "repolarization_failures_last10", "beats_simulated",
+                         "apd90_range_last10_ms", "peak_calcium_range_last10_pct"]
+        for column in base_required:
+            if column not in base.columns:
+                raise ValueError(f"Missing base ORd column: {column}")
+        for column in ["concentration_nM", "potassium_mM", "bcl_ms", "apd90_ms",
+                       "capture_failures_last10", "repolarization_failures_last10",
+                       "beats_simulated", "apd90_range_last10_ms", "peak_calcium_range_last10_pct"]:
+            base[column] = pd.to_numeric(base[column], errors="raise")
+        for column in ["concentration_nM", "potassium_mM", "bcl_ms"]:
+            if not np.isfinite(base[column]).all():
+                raise ValueError(f"Missing or invalid base ORd {column}")
+        for column in ["steady_state_converged", "capture_failure", "repolarization_failure"]:
+            if not base[column].isin([True, False]).all():
+                raise ValueError(f"Missing or invalid base ORd {column}")
+
+        base = base[(base["potassium_mM"] == 5.4) & (base["bcl_ms"] == 1000)
+                    & base["concentration_nM"].isin([0, 0.5 * FREE_CMAX, 6000])].copy()
+        if not (base["cell_type"] == "endocardial").all():
+            raise ValueError("Week 11 base ORd comparison requires endocardial cells")
+        if base.duplicated(["concentration_nM", "mode"]).any():
+            raise ValueError("Duplicate base ORd dose and mode")
+
+        base["model"] = "base_ORd"
+        base["analysis_apd90_ms"] = np.nan
+        for row in base.index:
+            run = base.loc[row]
+            valid = True
+            for column in ["apd90_ms", "beats_simulated", "apd90_range_last10_ms",
+                           "peak_calcium_range_last10_pct", "capture_failures_last10",
+                           "repolarization_failures_last10"]:
+                if not np.isfinite(run[column]):
+                    valid = False
+            if not run["steady_state_converged"] or run["capture_failure"] or run["repolarization_failure"]:
+                valid = False
+            if run["capture_failures_last10"] != 0 or run["repolarization_failures_last10"] != 0:
+                valid = False
+            if run["apd90_ms"] <= 0 or run["beats_simulated"] < 900:
+                valid = False
+            if not (0 <= run["apd90_range_last10_ms"] < 0.1):
+                valid = False
+            if not (0 <= run["peak_calcium_range_last10_pct"] < 0.1):
+                valid = False
+            if valid:
+                base.loc[row, "analysis_apd90_ms"] = run["apd90_ms"]
+
+        allowed_base_conditions = [(0, "control"), (0.5 * FREE_CMAX, "herg_only"),
+                                   (0.5 * FREE_CMAX, "multichannel"), (6000, "herg_only"),
+                                   (6000, "multichannel")]
+        for _, run in base.iterrows():
+            if (run["concentration_nM"], run["mode"]) not in allowed_base_conditions:
+                raise ValueError("Unexpected base ORd control or drug mode")
+
+    model_rows = []
+    for dose in [0.5 * FREE_CMAX, 6000]:
+        row = {"concentration_nM": dose, "free_cmax_multiple": dose / FREE_CMAX,
+               "primary_control_apd90_ms": np.nan, "base_control_apd90_ms": np.nan,
+               "primary_herg_apd90_ms": np.nan, "primary_multichannel_apd90_ms": np.nan,
+               "base_herg_apd90_ms": np.nan, "base_multichannel_apd90_ms": np.nan,
+               "primary_multichannel_minus_herg_ms": np.nan,
+               "base_multichannel_minus_herg_ms": np.nan,
+               "direction_comparison": "unavailable"}
+        for label, table in [("primary", primary), ("base", base)]:
+            control_rows = table[(table["concentration_nM"] == 0) & (table["mode"] == "control")]
+            if len(control_rows) == 1:
+                row[f"{label}_control_apd90_ms"] = control_rows.iloc[0]["analysis_apd90_ms"]
+            for mode, short_mode in [("herg_only", "herg"), ("multichannel", "multichannel")]:
+                condition = table[(table["concentration_nM"] == dose) & (table["mode"] == mode)]
+                if len(condition) == 1:
+                    row[f"{label}_{short_mode}_apd90_ms"] = condition.iloc[0]["analysis_apd90_ms"]
+            if np.isfinite(row[f"{label}_control_apd90_ms"]):
+                row[f"{label}_multichannel_minus_herg_ms"] = (
+                    row[f"{label}_multichannel_apd90_ms"] - row[f"{label}_herg_apd90_ms"])
+
+        primary_effect = row["primary_multichannel_minus_herg_ms"]
+        base_effect = row["base_multichannel_minus_herg_ms"]
+        if np.isfinite(primary_effect) and np.isfinite(base_effect):
+            if primary_effect == 0 and base_effect == 0:
+                row["direction_comparison"] = "both_zero"
+            elif np.sign(primary_effect) == np.sign(base_effect):
+                row["direction_comparison"] = "same_direction"
+            else:
+                row["direction_comparison"] = "different_direction_or_zero"
+        model_rows.append(row)
+
+    model_comparison = pd.DataFrame(model_rows)
+    model_comparison.to_csv("data/processed/nilotinib_week11_model_comparison_v1.csv", index=False)
+
+    model_plot_file = Path("data/processed/nilotinib_week11_model_comparison_v1.png")
+    paired_effects = model_comparison[["primary_multichannel_minus_herg_ms", "base_multichannel_minus_herg_ms"]]
+    if paired_effects.notna().all(axis=1).any():
+        fig, ax = plt.subplots(figsize=(8, 5))
+        for column, label in [("primary_multichannel_minus_herg_ms", "CiPAORdv1.0"),
+                              ("base_multichannel_minus_herg_ms", "base ORd")]:
+            ax.plot(model_comparison["free_cmax_multiple"], model_comparison[column],
+                    marker="o", label=label)
+        ax.axhline(0, color="gray", linestyle="--")
+        unavailable = model_comparison[model_comparison["direction_comparison"] == "unavailable"]
+        if len(unavailable) > 0:
+            ax.scatter(unavailable["free_cmax_multiple"], [0.03] * len(unavailable),
+                       transform=ax.get_xaxis_transform(), color="red", marker="x",
+                       label="Comparison unavailable (marker only)")
+        ax.set_xscale("log")
+        ax.set_xlim(0.4, 120)
+        ax.set_xlabel("Nilotinib concentration / free Cmax")
+        ax.set_ylabel("Multichannel - hERG-only APD90 (ms)")
+        ax.set_title("Model comparison at potassium 5.4 mM, BCL 1000 ms")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(model_plot_file, dpi=200)
+        plt.show()
+    elif model_plot_file.exists():
+        model_plot_file.unlink()
+
+    event_rows = []
+    for table in [primary, base]:
+        for _, run in table.iterrows():
+            trace_name = run.get("trace_file", "")
+            trace_available = False
+            if pd.notna(trace_name) and str(trace_name).strip():
+                trace_path = Path(str(trace_name))
+                for candidate in [trace_path, Path("data/processed") / trace_path,
+                                  Path("data/processed/traces") / trace_path,
+                                  Path("data/raw") / trace_path, Path("data/traces") / trace_path]:
+                    if candidate.is_file():
+                        trace_available = True
+                        break
+            event_rows.append({
+                "model": run["model"],
+                "concentration_nM": run["concentration_nM"],
+                "mode": run["mode"],
+                "reported_ead_status": run.get("ead_status", "not_supplied"),
+                "reported_outcome": run.get("outcome", "not_supplied"),
+                "trace_file": trace_name,
+                "trace_available": trace_available,
+                "ead_rule_status": "not_verified",
+                "visual_event_audit": "not_verified",
+            })
+
+    event_audit = pd.DataFrame(event_rows)
+    event_audit.to_csv("data/processed/nilotinib_week11_event_audit_v1.csv", index=False)
+
+    mode_comparison = pd.read_csv("data/processed/nilotinib_week7_comparison_v1.csv")
+    potassium_table = pd.read_csv("data/processed/nilotinib_week9_potassium_comparison_v1.csv")
+    draft = [
+        "WEEK 11 RESULTS AND LIMITATIONS DRAFT",
+        "",
+        "Results",
+        f"The source dataset contains {len(nilotinib)} nilotinib observations across seven assay channels.",
+        "Primary cellular results use endocardial CiPAORdv1.0, potassium 5.4 mM, and BCL 1000 ms.",
+        "Primary APD90 summaries and model identity are taken from the supplied results; model-file identity is not independently verified.",
+        "",
+        "Primary mode comparison",
+        mode_comparison[["concentration_nM", "free_cmax_multiple", "herg_apd90_ms",
+                         "multichannel_apd90_ms", "multichannel_minus_herg_ms",
+                         "comparison_status"]].to_string(index=False),
+        "",
+        "A negative multichannel-minus-hERG value means shorter APD90 with multichannel block at the matched dose.",
+        "The combined difference is consistent with contributions from non-hERG currents, but it does not isolate individual current effects.",
+        "The 30.2 nM dose is below the measured assay range. The 6000 nM dose is approximately 99.34 times free Cmax.",
+        "",
+        "Base ORd robustness",
+        model_comparison.to_string(index=False),
+        "Direction comparisons use the exact signs of available effects. They do not establish statistical significance or equivalence.",
+        "",
+        "Limitations",
+        f"{primary['analysis_apd90_ms'].isna().sum()} primary condition(s) lack a usable converged APD90.",
+        f"{len(base)} base ORd subset rows are available; the planned subset has five unique conditions.",
+        f"{potassium_table['low_apd90_ms'].notna().sum()} low-potassium APD90 values are available for the 11 planned pairs.",
+        f"{event_audit['trace_available'].sum()} of {len(event_audit)} listed event traces were found.",
+        "The frozen EAD rule and visual event classifications are not verified. No absence-of-EAD conclusion is supported.",
+        "APD90 and cellular outcomes cannot be converted directly into patient QT changes or individual risk.",
+        "Many non-hERG IC50 estimates are extrapolated beyond the measured concentration range.",
+        "Week 10 refitted point estimates use improved numerical scaling; the earlier nominal simulations used the Week 5 parameter export.",
+        "The finite bootstrap parameter sets exclude unbounded IK1 draws; the interval table retains that uncertainty tail.",
+        "APD90 uncertainty propagation and independent model/initialization checks remain unverified.",
+    ]
+    if not base_file.is_file():
+        draft.append("The base ORd results file is missing, so model robustness cannot yet be assessed.")
+    draft_path = Path("data/processed/nilotinib_week11_results_v1.txt")
+    draft_path.write_text("\n".join(draft) + "\n")
+
+    freeze_files = [Path("main.py"), Path("requirements.txt"),
+                    Path("data/raw/mergedpatchclampdata-20160514.csv"), primary_file,
+                    Path("data/processed/nilotinib_parameters_v1.csv"),
+                    Path("data/processed/nilotinib_week6_checked_v1.csv"),
+                    Path("data/processed/nilotinib_week7_comparison_v1.csv"),
+                    Path("data/processed/nilotinib_week10_intervals_v1.csv"),
+                    Path("data/processed/nilotinib_week11_model_comparison_v1.csv"),
+                    Path("data/processed/nilotinib_week11_event_audit_v1.csv"), draft_path]
+    if base_file.is_file():
+        freeze_files.append(base_file)
+    if model_plot_file.is_file():
+        freeze_files.append(model_plot_file)
+
+    manifest_rows = []
+    for source in freeze_files:
+        manifest_rows.append({"source_file": str(source),
+                              "sha256": hashlib.sha256(source.read_bytes()).hexdigest()})
+    manifest = pd.DataFrame(manifest_rows)
+    snapshot_id = hashlib.sha256(manifest.to_csv(index=False).encode()).hexdigest()[:12]
+    snapshot = Path("data/processed") / f"nilotinib_week11_snapshot_{snapshot_id}"
+    snapshot.mkdir(exist_ok=True)
+
+    for source in freeze_files:
+        destination = snapshot / source
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            if destination.read_bytes() != source.read_bytes():
+                raise ValueError(f"Snapshot content changed: {destination}")
+        else:
+            shutil.copy2(source, destination)
+    manifest.to_csv(snapshot / "manifest.csv", index=False)
+
+    print(model_comparison.to_string(index=False))
+    print(f"Week 11 tables and draft are frozen in {snapshot}")
+    print("EAD rule, visual event review, and full model validation remain unverified")

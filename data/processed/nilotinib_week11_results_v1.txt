@@ -1,0 +1,37 @@
+WEEK 11 RESULTS AND LIMITATIONS DRAFT
+
+Results
+The source dataset contains 85 nilotinib observations across seven assay channels.
+Primary cellular results use endocardial CiPAORdv1.0, potassium 5.4 mM, and BCL 1000 ms.
+Primary APD90 summaries and model identity are taken from the supplied results; model-file identity is not independently verified.
+
+Primary mode comparison
+ concentration_nM  free_cmax_multiple  herg_apd90_ms  multichannel_apd90_ms  multichannel_minus_herg_ms comparison_status
+             30.2            0.500000     302.965403             302.671671                   -0.293733           success
+             60.0            0.993377     334.436909             333.822180                   -0.614729           success
+            300.0            4.966887     465.677055             461.765730                   -3.911325           success
+           1800.0           29.801325     658.095929             623.976622                  -34.119307           success
+           6000.0           99.337748            NaN             667.400211                         NaN      needs_review
+
+A negative multichannel-minus-hERG value means shorter APD90 with multichannel block at the matched dose.
+The combined difference is consistent with contributions from non-hERG currents, but it does not isolate individual current effects.
+The 30.2 nM dose is below the measured assay range. The 6000 nM dose is approximately 99.34 times free Cmax.
+
+Base ORd robustness
+ concentration_nM  free_cmax_multiple  primary_control_apd90_ms  base_control_apd90_ms  primary_herg_apd90_ms  primary_multichannel_apd90_ms  base_herg_apd90_ms  base_multichannel_apd90_ms  primary_multichannel_minus_herg_ms  base_multichannel_minus_herg_ms direction_comparison
+             30.2            0.500000                261.636774                    NaN             302.965403                     302.671671                 NaN                         NaN                           -0.293733                              NaN          unavailable
+           6000.0           99.337748                261.636774                    NaN                    NaN                     667.400211                 NaN                         NaN                                 NaN                              NaN          unavailable
+Direction comparisons use the exact signs of available effects. They do not establish statistical significance or equivalence.
+
+Limitations
+1 primary condition(s) lack a usable converged APD90.
+0 base ORd subset rows are available; the planned subset has five unique conditions.
+0 low-potassium APD90 values are available for the 11 planned pairs.
+0 of 11 listed event traces were found.
+The frozen EAD rule and visual event classifications are not verified. No absence-of-EAD conclusion is supported.
+APD90 and cellular outcomes cannot be converted directly into patient QT changes or individual risk.
+Many non-hERG IC50 estimates are extrapolated beyond the measured concentration range.
+Week 10 refitted point estimates use improved numerical scaling; the earlier nominal simulations used the Week 5 parameter export.
+The finite bootstrap parameter sets exclude unbounded IK1 draws; the interval table retains that uncertainty tail.
+APD90 uncertainty propagation and independent model/initialization checks remain unverified.
+The base ORd results file is missing, so model robustness cannot yet be assessed.
