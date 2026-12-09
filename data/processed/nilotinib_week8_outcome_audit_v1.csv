@@ -1,0 +1,12 @@
+review_id,potassium_mM,concentration_nM,mode,apd90_ms,final_beat_apd90_ms,summary_status,reported_outcome,steady_state_converged,capture_failure,repolarization_failure,capture_failures_last10,repolarization_failures_last10,trace_file,trace_status,blind_plot,trace_review_status,apd_detector_validation,issues
+trace_01,5.4,300.0,multichannel,461.765729819874,461.765729819874,converged_apd90,steady_state,True,False,False,0,0,week5_6_multichannel_300nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_02,5.4,1800.0,herg_only,658.0959286099181,658.0959286099181,converged_apd90,steady_state,True,False,False,0,0,week5_6_herg_only_1800nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_03,5.4,6000.0,herg_only,,238.66457269541175,unconverged,unconverged_with_repolarization_failures,False,False,False,0,5,week5_6_herg_only_6000nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_04,5.4,6000.0,multichannel,667.4002110558704,667.4002110558704,converged_apd90,steady_state,True,False,False,0,0,week5_6_multichannel_6000nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_05,5.4,0.0,control,261.63677397950636,261.63677397950636,converged_apd90,steady_state,True,False,False,0,0,week5_6_control_0nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_06,5.4,30.2,multichannel,302.6716708938926,302.6716708938926,converged_apd90,steady_state,True,False,False,0,0,week5_6_multichannel_30.2nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_07,5.4,300.0,herg_only,465.6770548077251,465.6770548077251,converged_apd90,steady_state,True,False,False,0,0,week5_6_herg_only_300nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_08,5.4,1800.0,multichannel,623.9766217163325,623.9766217163325,converged_apd90,steady_state,True,False,False,0,0,week5_6_multichannel_1800nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_09,5.4,30.2,herg_only,302.96540348628054,302.96540348628054,converged_apd90,steady_state,True,False,False,0,0,week5_6_herg_only_30.2nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_10,5.4,60.0,multichannel,333.82217997151264,333.82217997151264,converged_apd90,steady_state,True,False,False,0,0,week5_6_multichannel_60nM_trace.csv,missing,,not_reviewed,not_verified,
+trace_11,5.4,60.0,herg_only,334.4369085577914,334.4369085577914,converged_apd90,steady_state,True,False,False,0,0,week5_6_herg_only_60nM_trace.csv,missing,,not_reviewed,not_verified,

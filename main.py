@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import matplotlib.pyplot as plt
 
@@ -431,3 +433,156 @@ else:
     plt.tight_layout(rect=[0, 0.06, 1, 1])
     fig.savefig("data/processed/nilotinib_week7_comparison_v1.png", dpi=200)
     plt.show()
+
+    # WEEK 8
+
+    potassium_pilot_passed = None
+    potassium_levels = [5.4]
+    if potassium_pilot_passed is True:
+        potassium_levels.append(3.0)
+    if potassium_pilot_passed is None:
+        print("low-potassium pilot outcome is unverified; auditing the normal-potassium core")
+
+    grid = results[results["bcl_ms"] == 1000].copy()
+    expected_grid = []
+    for potassium in potassium_levels:
+        expected_grid.append((potassium, 0, "control"))
+        for mode in modes:
+            for dose in doses[1:]:
+                expected_grid.append((potassium, dose, mode))
+
+    observed_grid = list(zip(grid["potassium_mM"], grid["concentration_nM"], grid["mode"]))
+    grid_conditions = expected_grid.copy()
+    for condition in observed_grid:
+        if condition not in grid_conditions:
+            grid_conditions.append(condition)
+
+    grid_rows = []
+    for potassium, dose, mode in grid_conditions:
+        condition = (potassium, dose, mode)
+        count = observed_grid.count(condition)
+        grid_status = "present"
+        if condition not in expected_grid:
+            grid_status = "outside_confirmed_core"
+        elif count == 0:
+            grid_status = "missing"
+        if count > 1:
+            grid_status = "duplicate"
+
+        grid_rows.append({
+            "potassium_mM": potassium,
+            "concentration_nM": dose,
+            "mode": mode,
+            "row_count": count,
+            "expected_in_core": condition in expected_grid,
+            "grid_status": grid_status,
+            "potassium_pilot_status": "unverified" if potassium_pilot_passed is None else potassium_pilot_passed,
+        })
+
+    grid_audit = pd.DataFrame(grid_rows)
+    grid_audit.to_csv("data/processed/nilotinib_week8_grid_audit_v1.csv", index=False)
+    print(grid_audit.to_string(index=False))
+
+    if "trace_file" not in grid.columns:
+        raise ValueError("Week 8 requires the trace_file column from the simulation output")
+
+    audit_rows = []
+    blind_order = grid.sample(frac=1, random_state=8).reset_index(drop=True)
+    for i, run in blind_order.iterrows():
+        issues = []
+        if run["capture_failure"] and run["repolarization_failure"]:
+            issues.append("both final-beat failure flags are set")
+        for column in ["capture_failures_last10", "repolarization_failures_last10"]:
+            count = run[column]
+            if not np.isfinite(count) or count < 0 or count > 10 or count != int(count):
+                issues.append(f"invalid {column}")
+
+        reported_outcome = run["outcome"]
+        if not run["steady_state_converged"]:
+            summary_status = "unconverged"
+        elif run["capture_failure"] or run["repolarization_failure"]:
+            summary_status = "final_beat_failure"
+        elif run["capture_failures_last10"] > 0 or run["repolarization_failures_last10"] > 0:
+            summary_status = "recent_failures"
+        elif not np.isfinite(run["apd90_ms"]) or run["apd90_ms"] <= 0:
+            summary_status = "invalid_apd90"
+        else:
+            summary_status = "converged_apd90"
+        if run["steady_state_converged"] and reported_outcome != "steady_state":
+            issues.append("convergence flag and outcome need review")
+        if not run["steady_state_converged"] and reported_outcome == "steady_state":
+            issues.append("convergence flag and outcome disagree")
+
+        review_id = f"trace_{i + 1:02d}"
+        trace_status = "missing"
+        trace_plot = ""
+        trace_name = run["trace_file"]
+        if pd.notna(trace_name) and str(trace_name).strip():
+            trace_path = Path(str(trace_name))
+            candidates = [trace_path, Path("data/processed") / trace_path,
+                          Path("data/processed/traces") / trace_path,
+                          Path("data/raw") / trace_path, Path("data/traces") / trace_path]
+            for candidate in candidates:
+                if candidate.is_file():
+                    trace_path = candidate
+                    trace_status = "found"
+                    break
+
+            if trace_status == "found":
+                try:
+                    trace = pd.read_csv(trace_path)
+                    if "time_ms" not in trace.columns or "voltage_mV" not in trace.columns:
+                        trace_status = "needs_time_ms_and_voltage_mV_columns"
+                    else:
+                        time = pd.to_numeric(trace["time_ms"], errors="raise")
+                        voltage = pd.to_numeric(trace["voltage_mV"], errors="raise")
+                        if len(trace) < 2 or not np.isfinite(time).all() or not np.isfinite(voltage).all():
+                            trace_status = "invalid_trace_values"
+                        elif not (time.diff().iloc[1:] > 0).all():
+                            trace_status = "time_not_strictly_increasing"
+                        else:
+                            plot_folder = Path("data/processed/nilotinib_week8_blind_traces")
+                            plot_folder.mkdir(exist_ok=True)
+                            trace_plot = str(plot_folder / f"{review_id}.png")
+                            trace_fig, trace_ax = plt.subplots(figsize=(8, 4))
+                            trace_ax.plot(time, voltage)
+                            trace_ax.set_title(review_id)
+                            trace_ax.set_xlabel("Time (ms)")
+                            trace_ax.set_ylabel("Voltage (mV)")
+                            trace_fig.tight_layout()
+                            trace_fig.savefig(trace_plot, dpi=200)
+                            plt.close(trace_fig)
+                            trace_status = "ready_for_blind_review"
+                except (OSError, ValueError, pd.errors.ParserError) as error:
+                    trace_status = "unreadable"
+                    issues.append(str(error))
+
+        audit_rows.append({
+            "review_id": review_id,
+            "potassium_mM": run["potassium_mM"],
+            "concentration_nM": run["concentration_nM"],
+            "mode": run["mode"],
+            "apd90_ms": run["apd90_ms"],
+            "final_beat_apd90_ms": run.get("final_beat_apd90_ms", np.nan),
+            "summary_status": summary_status,
+            "reported_outcome": reported_outcome,
+            "steady_state_converged": run["steady_state_converged"],
+            "capture_failure": run["capture_failure"],
+            "repolarization_failure": run["repolarization_failure"],
+            "capture_failures_last10": run["capture_failures_last10"],
+            "repolarization_failures_last10": run["repolarization_failures_last10"],
+            "trace_file": trace_name,
+            "trace_status": trace_status,
+            "blind_plot": trace_plot,
+            "trace_review_status": "not_reviewed",
+            "apd_detector_validation": "not_verified",
+            "issues": "; ".join(issues),
+        })
+
+    outcome_audit = pd.DataFrame(audit_rows)
+    outcome_audit.to_csv("data/processed/nilotinib_week8_outcome_audit_v1.csv", index=False)
+    print(outcome_audit[["review_id", "mode", "concentration_nM", "summary_status", "trace_status", "issues"]].to_string(index=False))
+    print("all BCL 1000 ms rows, including unconverged runs, are retained in the outcome audit")
+    print("blind plot IDs are stable only while the input rows and their order stay the same")
+    print("review anonymous plots before opening the outcome audit, which reveals their conditions")
+    print("summary checks do not verify APD detection or voltage-trace classifications")

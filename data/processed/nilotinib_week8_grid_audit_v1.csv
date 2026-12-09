@@ -1,0 +1,12 @@
+potassium_mM,concentration_nM,mode,row_count,expected_in_core,grid_status,potassium_pilot_status
+5.4,0.0,control,1,True,present,unverified
+5.4,30.2,herg_only,1,True,present,unverified
+5.4,60.0,herg_only,1,True,present,unverified
+5.4,300.0,herg_only,1,True,present,unverified
+5.4,1800.0,herg_only,1,True,present,unverified
+5.4,6000.0,herg_only,1,True,present,unverified
+5.4,30.2,multichannel,1,True,present,unverified
+5.4,60.0,multichannel,1,True,present,unverified
+5.4,300.0,multichannel,1,True,present,unverified
+5.4,1800.0,multichannel,1,True,present,unverified
+5.4,6000.0,multichannel,1,True,present,unverified
