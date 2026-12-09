@@ -586,3 +586,159 @@ else:
     print("blind plot IDs are stable only while the input rows and their order stay the same")
     print("review anonymous plots before opening the outcome audit, which reveals their conditions")
     print("summary checks do not verify APD detection or voltage-trace classifications")
+
+    # WEEK 9
+
+    potassium_results = results[(results["bcl_ms"] == 1000) & results["potassium_mM"].isin([5.4, 3.0])].copy()
+    if potassium_results.duplicated(["potassium_mM", "concentration_nM", "mode"]).any():
+        raise ValueError("Duplicate potassium, dose, and mode in Week 9")
+
+    potassium_conditions = [(0, "control")]
+    for mode in modes:
+        for dose in doses[1:]:
+            potassium_conditions.append((dose, mode))
+
+    for _, run in potassium_results.iterrows():
+        if (run["concentration_nM"], run["mode"]) not in potassium_conditions:
+            raise ValueError("Unexpected dose or mode in the potassium comparison")
+
+    potassium_rows = []
+    for dose, mode in potassium_conditions:
+        row = {
+            "concentration_nM": dose,
+            "free_cmax_multiple": dose / FREE_CMAX,
+            "mode": mode,
+            "above_free_cmax": dose > FREE_CMAX,
+            "normal_apd90_ms": np.nan,
+            "low_apd90_ms": np.nan,
+            "normal_status": "missing",
+            "low_status": "missing",
+            "low_minus_normal_ms": np.nan,
+            "reported_settings_check": "not_verified",
+            "comparison_status": "unavailable",
+        }
+
+        paired_runs = []
+        for potassium, label in zip([5.4, 3.0], ["normal", "low"]):
+            condition = potassium_results[(potassium_results["potassium_mM"] == potassium)
+                                         & (potassium_results["concentration_nM"] == dose)
+                                         & (potassium_results["mode"] == mode)]
+            if len(condition) == 0:
+                paired_runs.append(None)
+                continue
+
+            run = condition.iloc[0]
+            paired_runs.append(run)
+            for column in ["steady_state_converged", "capture_failure", "repolarization_failure"]:
+                if pd.isna(run[column]) or run[column] not in [True, False]:
+                    raise ValueError(f"Invalid {column} at {potassium} mM, {dose} nM, {mode}")
+
+            status = "success"
+            if not run["steady_state_converged"]:
+                status = "unconverged"
+            elif run["capture_failure"] or run["repolarization_failure"]:
+                status = "final_beat_failure"
+            elif run["capture_failures_last10"] > 0 or run["repolarization_failures_last10"] > 0:
+                status = "recent_failures"
+
+            for column in ["capture_failures_last10", "repolarization_failures_last10"]:
+                value = run[column]
+                if not np.isfinite(value) or value < 0 or value > 10 or value != int(value):
+                    raise ValueError(f"Invalid {column} at {potassium} mM, {dose} nM, {mode}")
+
+            if status == "success":
+                for column in ["apd90_ms", "beats_simulated", "apd90_range_last10_ms", "peak_calcium_range_last10_pct"]:
+                    if not np.isfinite(run[column]):
+                        status = "invalid_summary"
+                if status == "success":
+                    if run["apd90_ms"] <= 0 or run["beats_simulated"] < 900:
+                        status = "invalid_summary"
+                    elif not (0 <= run["apd90_range_last10_ms"] < 0.1):
+                        status = "not_stable"
+                    elif not (0 <= run["peak_calcium_range_last10_pct"] < 0.1):
+                        status = "not_stable"
+
+            row[f"{label}_status"] = status
+            if status == "success":
+                row[f"{label}_apd90_ms"] = run["apd90_ms"]
+
+        normal_run, low_run = paired_runs
+        if normal_run is not None and low_run is not None:
+            settings_status = "match"
+            if "cell_type" not in potassium_results.columns:
+                settings_status = "not_verified"
+            elif pd.isna(normal_run["cell_type"]) or pd.isna(low_run["cell_type"]):
+                settings_status = "not_verified"
+            elif normal_run["cell_type"] != low_run["cell_type"]:
+                settings_status = "mismatch"
+
+            for current in current_map.values():
+                column = f"{current}_scaled_parameter"
+                if column not in potassium_results.columns:
+                    if settings_status != "mismatch":
+                        settings_status = "not_verified"
+                elif not np.isfinite(normal_run[column]) or not np.isfinite(low_run[column]):
+                    if settings_status != "mismatch":
+                        settings_status = "not_verified"
+                elif not np.isclose(normal_run[column], low_run[column], rtol=1e-9, atol=1e-12):
+                    settings_status = "mismatch"
+
+            row["reported_settings_check"] = settings_status
+            if row["normal_status"] == "success" and row["low_status"] == "success":
+                if settings_status == "mismatch":
+                    row["comparison_status"] = "settings_mismatch"
+                else:
+                    row["low_minus_normal_ms"] = row["low_apd90_ms"] - row["normal_apd90_ms"]
+                    row["comparison_status"] = "available"
+
+        potassium_rows.append(row)
+
+    potassium_comparison = pd.DataFrame(potassium_rows)
+    potassium_comparison.to_csv("data/processed/nilotinib_week9_potassium_comparison_v1.csv", index=False)
+    print(potassium_comparison.to_string(index=False))
+    print("positive low minus normal means longer APD90 at 3.0 mM potassium")
+    print("above_free_cmax flags exposures above the 60.4 nM free-Cmax reference")
+    print("this potassium comparison is mechanistic sensitivity; it does not predict an individual patient's response")
+    print("matching reported settings does not independently verify model files or initialization")
+
+    available_pairs = potassium_comparison[potassium_comparison["comparison_status"] == "available"]
+    plot_file = Path("data/processed/nilotinib_week9_potassium_comparison_v1.png")
+    if len(available_pairs) == 0:
+        if plot_file.exists():
+            plot_file.unlink()
+        print("no usable potassium pairs; the comparison table records missing or unusable conditions")
+    else:
+        fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True)
+        for i, mode in enumerate(modes):
+            data = potassium_comparison[potassium_comparison["mode"] == mode]
+            anchor = data[data["concentration_nM"] == 0.5 * FREE_CMAX]
+            unavailable = data[data["comparison_status"] != "available"]
+
+            axes[i].plot(data["free_cmax_multiple"], data["low_minus_normal_ms"],
+                         color="tab:blue", marker="o", label="3.0 minus 5.4 mM potassium")
+            axes[i].scatter(anchor["free_cmax_multiple"], anchor["low_minus_normal_ms"],
+                            color="tab:orange", marker="D", label="30.2 nM (below assay range)")
+            axes[i].axhline(0, color="gray", linestyle="--")
+
+            control_pair = potassium_comparison[potassium_comparison["mode"] == "control"].iloc[0]
+            if control_pair["comparison_status"] == "available":
+                axes[i].axhline(control_pair["low_minus_normal_ms"], color="tab:green",
+                                linestyle=":", label="Drug-free potassium difference")
+            if len(unavailable) > 0:
+                axes[i].scatter(unavailable["free_cmax_multiple"], [0.03] * len(unavailable),
+                                transform=axes[i].get_xaxis_transform(), color="red",
+                                marker="x", label="Comparison unavailable")
+
+            axes[i].set_xscale("log")
+            axes[i].set_xlim(0.4, 120)
+            axes[i].set_title(mode.replace("_", " "))
+            axes[i].set_xlabel("Nilotinib concentration / free Cmax")
+            axes[i].legend(fontsize=8)
+
+        axes[0].set_ylabel("APD90 at 3.0 mM - APD90 at 5.4 mM (ms)")
+        fig.suptitle("Potassium sensitivity at BCL 1000 ms")
+        fig.text(0.5, 0.01, "x > 1 exceeds free Cmax. Crosses flag unavailable values and have no APD90 magnitude.",
+                 ha="center", fontsize=9)
+        plt.tight_layout(rect=[0, 0.06, 1, 1])
+        fig.savefig(plot_file, dpi=200)
+        plt.show()

@@ -1,0 +1,12 @@
+concentration_nM,free_cmax_multiple,mode,above_free_cmax,normal_apd90_ms,low_apd90_ms,normal_status,low_status,low_minus_normal_ms,reported_settings_check,comparison_status
+0.0,0.0,control,False,261.63677397950636,,success,missing,,not_verified,unavailable
+30.2,0.5,herg_only,False,302.96540348628054,,success,missing,,not_verified,unavailable
+60.0,0.9933774834437087,herg_only,False,334.4369085577914,,success,missing,,not_verified,unavailable
+300.0,4.966887417218543,herg_only,True,465.6770548077251,,success,missing,,not_verified,unavailable
+1800.0,29.80132450331126,herg_only,True,658.0959286099181,,success,missing,,not_verified,unavailable
+6000.0,99.33774834437087,herg_only,True,,,unconverged,missing,,not_verified,unavailable
+30.2,0.5,multichannel,False,302.6716708938926,,success,missing,,not_verified,unavailable
+60.0,0.9933774834437087,multichannel,False,333.82217997151264,,success,missing,,not_verified,unavailable
+300.0,4.966887417218543,multichannel,True,461.765729819874,,success,missing,,not_verified,unavailable
+1800.0,29.80132450331126,multichannel,True,623.9766217163325,,success,missing,,not_verified,unavailable
+6000.0,99.33774834437087,multichannel,True,667.4002110558704,,success,missing,,not_verified,unavailable
