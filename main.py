@@ -340,3 +340,94 @@ else:
     plt.tight_layout(rect=[0, 0.05, 1, 1])
     fig.savefig("data/processed/nilotinib_week6_apd90_v1.png", dpi=200)
     plt.show()
+
+    # WEEK 7
+
+    normal["delta_apd90_ms"] = normal["analysis_apd90_ms"] - control_apd90
+    normal.to_csv("data/processed/nilotinib_week7_changes_v1.csv", index=False)
+
+    comparison_rows = []
+    for dose in doses[1:]:
+        herg = normal[(normal["mode"] == "herg_only") & (normal["concentration_nM"] == dose)].iloc[0]
+        multi = normal[(normal["mode"] == "multichannel") & (normal["concentration_nM"] == dose)].iloc[0]
+
+        comparison_status = "success"
+        if herg["analysis_status"] != "success" or multi["analysis_status"] != "success":
+            comparison_status = "needs_review"
+
+        row = {
+            "concentration_nM": dose,
+            "free_cmax_multiple": dose / FREE_CMAX,
+            "dose_type": "measured_assay_dose",
+            "herg_apd90_ms": herg["analysis_apd90_ms"],
+            "multichannel_apd90_ms": multi["analysis_apd90_ms"],
+            "herg_delta_apd90_ms": herg["delta_apd90_ms"],
+            "multichannel_delta_apd90_ms": multi["delta_apd90_ms"],
+            "multichannel_minus_herg_ms": multi["analysis_apd90_ms"] - herg["analysis_apd90_ms"],
+            "herg_status": herg["analysis_status"],
+            "multichannel_status": multi["analysis_status"],
+            "comparison_status": comparison_status,
+        }
+
+        if dose == 0.5 * FREE_CMAX:
+            row["dose_type"] = "below_assay_range"
+
+        for channel, current in current_map.items():
+            if channel != "hERG":
+                measured_block = nilotinib[(nilotinib["channel"] == channel) & (nilotinib["Conc"] == dose)]
+                row[f"{current}_measured_mean_block_percent"] = measured_block["block"].mean()
+
+        comparison_rows.append(row)
+
+    comparison = pd.DataFrame(comparison_rows)
+    comparison.to_csv("data/processed/nilotinib_week7_comparison_v1.csv", index=False)
+    print(comparison.to_string(index=False))
+    print("negative multichannel minus hERG means shorter APD90 with multichannel block")
+    print("measured non-hERG block columns are percentages; 30.2 nM has no assay observations")
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    for mode, color in zip(modes, ["tab:blue", "tab:orange"]):
+        data = normal[normal["mode"] == mode].sort_values("concentration_nM")
+        anchor = data[data["concentration_nM"] == 0.5 * FREE_CMAX]
+        needs_review = data[data["analysis_status"] != "success"]
+
+        axes[0].plot(data["free_cmax_multiple"], data["delta_apd90_ms"],
+                     marker="o", color=color, label=mode.replace("_", " "))
+        axes[0].scatter(anchor["free_cmax_multiple"], anchor["delta_apd90_ms"],
+                        color=color, marker="D", s=60)
+        if len(needs_review) > 0:
+            axes[0].scatter(needs_review["free_cmax_multiple"], [0.03] * len(needs_review),
+                            transform=axes[0].get_xaxis_transform(), color=color, marker="x")
+
+    axes[0].axhline(0, color="gray", linestyle="--", label="Shared control")
+    axes[0].set_title("Change from control")
+    axes[0].set_ylabel("APD90 - control APD90 (ms)")
+    axes[0].legend(fontsize=8)
+
+    axes[1].plot(comparison["free_cmax_multiple"], comparison["multichannel_minus_herg_ms"],
+                 marker="o", color="tab:blue", label="Multichannel minus hERG-only")
+    anchor = comparison[comparison["concentration_nM"] == 0.5 * FREE_CMAX]
+    axes[1].scatter(anchor["free_cmax_multiple"], anchor["multichannel_minus_herg_ms"],
+                    color="tab:blue", marker="D", s=60)
+    needs_review = comparison[comparison["comparison_status"] != "success"]
+    if len(needs_review) > 0:
+        axes[1].scatter(needs_review["free_cmax_multiple"], [0.03] * len(needs_review),
+                        transform=axes[1].get_xaxis_transform(), color="red",
+                        marker="x", label="Comparison unavailable")
+    axes[1].axhline(0, color="gray", linestyle="--")
+    axes[1].set_title("Matched-dose comparison")
+    axes[1].set_ylabel("Multichannel - hERG-only APD90 (ms)")
+    axes[1].legend(fontsize=8)
+
+    for ax in axes:
+        ax.set_xscale("log")
+        ax.set_xlim(0.4, 120)
+        ax.set_xlabel("Nilotinib concentration / free Cmax")
+
+    fig.suptitle("Normal potassium (5.4 mM), BCL 1000 ms")
+    fig.text(0.5, 0.01, "Diamonds mark 30.2 nM (below assay range). Crosses flag unavailable values and have no APD90 magnitude.",
+             ha="center", fontsize=8)
+    plt.tight_layout(rect=[0, 0.06, 1, 1])
+    fig.savefig("data/processed/nilotinib_week7_comparison_v1.png", dpi=200)
+    plt.show()
